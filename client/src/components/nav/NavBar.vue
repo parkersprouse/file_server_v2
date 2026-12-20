@@ -1,11 +1,21 @@
 <template>
   <header
     id='toolbar'
-    class='h-fit rounded-none border border-x-0 border-t-0 p-0 pl-4 gap-4 flex items-center
+    class='h-fit rounded-none border border-x-0 border-t-0 p-0 gap-4 flex items-center
            justify-between z-10 fixed top-0 left-0 right-0'
   >
-    <section ref='breadcrumbs' class='breadcrumb-wrapper scrollbar-hidden'>
-      <NavBreadcrumbs :hidden-count='hidden_count' />
+    <!-- The bookmarks sheet slides in from the left, so its trigger sits there. -->
+    <section class='flex items-center self-stretch min-w-0 gap-4'>
+      <div class='flex self-stretch shrink-0'>
+        <BookmarksSheet />
+        <Separator
+          orientation='vertical'
+          class='h-auto! self-stretch!'
+        />
+      </div>
+      <section ref='breadcrumbs' class='breadcrumb-wrapper scrollbar-hidden'>
+        <NavBreadcrumbs :hidden-count='hidden_count' />
+      </section>
     </section>
 
     <!-- mobile view sheet trigger -->
@@ -42,6 +52,13 @@
         class='h-auto! self-stretch!'
       />
       <ThemeToggle />
+      <template v-if='install_available'>
+        <Separator
+          orientation='vertical'
+          class='h-auto! self-stretch!'
+        />
+        <InstallButton />
+      </template>
     </section>
   </header>
 </template>
@@ -53,12 +70,14 @@ import { nextTick, onMounted, onUnmounted, ref, useTemplateRef } from 'vue';
 import { useBreadcrumbCollapse } from 'composables/breadcrumb_collapse.ts';
 import { useEventBus } from 'composables/event_bus.ts';
 import { useIsMobile } from 'composables/is_mobile.ts';
+import { usePwaInstall } from 'composables/pwa.ts';
 import { useStore } from 'stores/global.ts';
 
 import type { UnsubscribeFunction } from 'emittery';
 
 const $is_mobile = useIsMobile();
 const $store = useStore();
+const { available: install_available } = usePwaInstall();
 
 const event_unsubs = ref<UnsubscribeFunction[]>([]);
 const $event_bus = useEventBus();
@@ -105,8 +124,18 @@ onUnmounted(() => {
 <style>
 @reference '../../assets/styles/index.css';
 
+/*
+  `viewport-fit=cover` lets the page run under display cutouts (a phone in
+  landscape, or an installed app drawing edge to edge), so the bar's content
+  keeps clear of them itself. The insets are 0 everywhere else.
+*/
+#toolbar {
+  padding-right: env(safe-area-inset-right);
+  padding-left: env(safe-area-inset-left);
+}
+
 .breadcrumb-wrapper {
-  @apply block h-full overflow-y-hidden overflow-x-auto;
+  @apply block self-center min-w-0 overflow-y-hidden overflow-x-auto;
 }
 
 .config-wrapper {

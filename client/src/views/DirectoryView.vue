@@ -19,7 +19,12 @@
       v-if='$router_store.searching && !error'
       :count='entries?.length'
     />
-    <DirectoryError v-if='error' />
+    <DirectoryError
+      v-if='error && !online'
+      title="You're offline"
+      message='This folder will load once the connection is back.'
+    />
+    <DirectoryError v-else-if='error' />
     <DirectoryLoading v-else-if='!entries' />
     <DirectoryEmpty v-else-if='entries.length === 0' />
     <template v-else>
@@ -40,9 +45,9 @@
 </template>
 
 <script setup lang='ts'>
-import { get, set, useTitle } from '@vueuse/core';
+import { get, set, useOnline, useTitle } from '@vueuse/core';
 import { isAxiosError } from 'axios';
-import { computed, onMounted, onUnmounted, provide, ref, useTemplateRef } from 'vue';
+import { computed, onMounted, onUnmounted, provide, ref, useTemplateRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { useEventBus } from 'composables/event_bus.ts';
@@ -103,6 +108,15 @@ const page_title = computed<string>(() => {
   return `${current_dir} • [home]/${decodeURI(dirpath.map((path) => path.label).join('/'))}/`;
 });
 useTitle(page_title);
+
+// The installed app's shell loads from the service worker without a network,
+// but listings never do (they're always fetched fresh), so a failed one says
+// why while offline and retries by itself on reconnect — an installed window
+// has no reload button to do it with.
+const online = useOnline();
+watch(online, async (now_online) => {
+  if (now_online && get(error)) await getEntries();
+});
 
 async function getEntries(): Promise<void> {
   const path = pathToRoute($route);
@@ -204,6 +218,12 @@ function handleBeforeNavigate(to: RouteLocationNormalizedGeneric, from: RouteLoc
   // Leaving the directory dismisses the dead-link banner.
   if (to.path !== from.path) $store.clearLinkedEntryError();
 
+  // A navigation between identical routes changes nothing, so neither
+  // `path_updated` nor `query_updated` will follow to lift the cover again.
+  // Expanded mode causes exactly that: leaving it pops its own history entry,
+  // which shares the route (composables/fake_fullscreen.ts).
+  if (to.fullPath === from.fullPath) return;
+
   set(transitioning, true);
 }
 
@@ -239,6 +259,8 @@ onMounted(async () => {
     }),
 
     $event_bus.on('path_updated', async () => {
+      // A new visit: a link to the same name may auto-open its preview again.
+      set(auto_previewed, undefined);
       await getEntries();
       await setScrollPosition();
       set(transitioning, false);
@@ -259,6 +281,15 @@ onMounted(async () => {
     $event_bus.on('search_updated', async () => {
       await getEntries();
     }),
+
+    // A bookmark opened while already in its directory: no `path_updated`
+    // follows, and re-opening the same one should show its preview again.
+    $event_bus.on('linked_updated', async ({ data: { refetch } }) => {
+      set(auto_previewed, undefined);
+      if (refetch) await getEntries();
+      // Still loading: the fetch in flight resolves the link when it lands.
+      else if (get(entries)) await handleLinkedEntry();
+    }),
   );
 
   await getEntries();
@@ -275,6 +306,10 @@ onUnmounted(() => {
 
 main {
   @apply flex flex-col justify-start items-center py-6 px-0 z-0 w-full overflow-y-auto overflow-x-hidden relative;
+
+  /* Keep clear of display cutouts under `viewport-fit=cover` (0 elsewhere). */
+  padding-right: env(safe-area-inset-right);
+  padding-left: env(safe-area-inset-left);
 
   & .transition-cover {
     @apply hidden top-0 bottom-0 left-0 right-0 w-full h-full bg-background/75 z-10000;

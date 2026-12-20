@@ -12,6 +12,11 @@
         centre play button and bigger targets;
       • the touch `toggleControls` gesture disabled (app-handled) and no
         double-tap fullscreen gesture (see the note by the gestures);
+      • an Expand button in the fullscreen button's slot (last in the bar):
+        it fills the window through the app's expanded mode, never the
+        Fullscreen API (see composables/fake_fullscreen.ts). The skin's real
+        fullscreen button and `f` hotkey replace it there only when the user
+        opts in from the Settings menu, so the bar never shows both;
       • per-instance ids, and numeric/boolean props bound as values (Vue
         assigns known custom-element props as properties, so a plain
         `seconds='5'` would arrive as the string '5');
@@ -348,6 +353,28 @@
                       <!-- eslint-enable vue/no-v-text-v-html-on-component -->
                     </media-menu-content>
                   </template>
+                  <!--
+                    Opt-in to the real Fullscreen API, off by default and only
+                    offered where the browser has one at all.
+                  -->
+                  <!-- eslint-disable vue/v-on-event-hyphenation -- a DOM event name, used as-is -->
+                  <media-menu-checkbox-item
+                    v-if='fullscreen_supported'
+                    class='media-menu-trigger-item'
+                    :checked='$store.real_fullscreen_enabled'
+                    @checked-change='onRealFullscreenChange'
+                  >
+                    <!-- eslint-enable vue/v-on-event-hyphenation -->
+                    <media-icon
+                      family='neutral'
+                      name='fullscreen-enter'
+                      class='media-menu-trigger-item-icon'
+                    />
+                    <span>Native fullscreen</span>
+                    <span class='media-menu-hint'>
+                      <span class='media-menu-hint-label'>{{ $store.real_fullscreen_enabled ? 'On' : 'Off' }}</span>
+                    </span>
+                  </media-menu-checkbox-item>
                   <!-- On narrow players the bar's Loop and PiP buttons live here instead. -->
                   <template v-if='narrow'>
                     <!-- eslint-disable vue/v-on-event-hyphenation -- a DOM event name, used as-is -->
@@ -415,6 +442,58 @@
                     <media-tooltip-shortcut class='media-tooltip-shortcut' />
                   </media-tooltip>
                 </template>
+                <!--
+                  One slot, two controls: the real fullscreen button once the
+                  user has opted in, the app's Expand button otherwise.
+                -->
+                <template v-if='native_fullscreen'>
+                  <media-fullscreen-button
+                    :id='ids.fullscreen'
+                    class='media-button media-fullscreen-button'
+                  >
+                    <media-icon
+                      family='neutral'
+                      name='fullscreen-enter'
+                      class='media-button-icon media-fullscreen-button-enter-icon'
+                    />
+                    <media-icon
+                      family='neutral'
+                      name='fullscreen-exit'
+                      class='media-button-icon media-fullscreen-button-exit-icon'
+                    />
+                  </media-fullscreen-button>
+                  <media-tooltip
+                    :trigger='ids.fullscreen'
+                    side='top'
+                    class='media-popup media-popup-safe-area media-popup-transition media-popup-surface media-tooltip'
+                  >
+                    <media-tooltip-label />
+                    <media-tooltip-shortcut class='media-tooltip-shortcut' />
+                  </media-tooltip>
+                </template>
+                <template v-else>
+                  <button
+                    :id='ids.expand'
+                    type='button'
+                    class='media-button preview-video-expand-button'
+                    :aria-label='expanded ? "Exit expanded view" : "Expand to fill the window"'
+                    :aria-pressed='expanded'
+                    @click='() => expand.toggle()'
+                  >
+                    <media-icon
+                      family='neutral'
+                      :name='expanded ? "fullscreen-exit" : "fullscreen-enter"'
+                      class='media-button-icon'
+                    />
+                  </button>
+                  <media-tooltip
+                    :trigger='ids.expand'
+                    side='top'
+                    class='media-popup media-popup-safe-area media-popup-transition media-popup-surface media-tooltip'
+                  >
+                    <media-tooltip-label>{{ expanded ? 'Exit expanded view' : 'Expand' }}</media-tooltip-label>
+                  </media-tooltip>
+                </template>
               </media-controls-group>
             </media-controls-group>
           </media-tooltip-group>
@@ -422,7 +501,7 @@
       </media-controls>
 
       <media-hotkey
-        v-for='hotkey in VIDEO_HOTKEYS'
+        v-for='hotkey in hotkeys'
         :key='hotkey.keys'
         :keys='hotkey.keys'
         :action='hotkey.action'
@@ -441,9 +520,9 @@
         controls feature from toggling on every tap (so a double-tap seek would
         flash the controls on and off). `useTouchTapToggle` toggles instead,
         once the double-tap window has passed. The skin's double-tap-centre
-        fullscreen is omitted: fullscreen should only ever be a deliberate
-        choice (button or `f`), and with no centre region the left / right
-        seeks each cover a half.
+        fullscreen is omitted: expanding (or fullscreen) should only ever be a
+        deliberate choice (button or `f`), and with no centre region the left /
+        right seeks each cover a half.
       -->
       <media-gesture
         type='tap'
@@ -542,22 +621,28 @@
 </template>
 
 <script setup lang='ts'>
+import { selectFullscreen } from '@videojs/html';
 // Not part of the registry skin, which has no checkbox items.
 import '@videojs/html/ui/menu-checkbox-item';
 import '@videojs/html/video/player';
-import { set } from '@vueuse/core';
+import { set, useEventListener } from '@vueuse/core';
+import { storeToRefs } from 'pinia';
 import { computed, ref, useId, useTemplateRef } from 'vue';
 
 import 'components/videojs/video/skin.ts';
+import { useInjectedFakeFullscreen } from 'composables/fake_fullscreen.ts';
 import {
   useMediaLooping,
   useMediaPictureInPicture,
+  useMediaPlaybackRate,
   useMediaPreferences,
   useSkinNarrow,
   useTouchTapToggle,
+  VIDEO_MUTED_KEY,
 } from 'composables/media_player.ts';
+import { useStore } from 'stores/global.ts';
 
-import { VIDEO_HOTKEYS } from './media_player/hotkeys.ts';
+import { FULLSCREEN_HOTKEY, VIDEO_HOTKEYS } from './media_player/hotkeys.ts';
 import MediaLoopButton from './media_player/MediaLoopButton.vue';
 import MediaLoopIcon from './media_player/MediaLoopIcon.vue';
 import { QUALITY_ITEM_TEMPLATE, RADIO_ITEM_TEMPLATE } from './media_player/menu_templates.ts';
@@ -600,7 +685,8 @@ const SETTINGS_SUBMENUS = [
   },
 ] as const;
 
-// Each hides itself where unsupported (no Cast / AirPlay / PiP).
+// Each hides itself where unsupported (no Cast / AirPlay / PiP). The
+// fullscreen / Expand button follows them, in a slot of its own.
 const TRAILING_BUTTONS = [
   {
     icon: 'cast',
@@ -614,15 +700,13 @@ const TRAILING_BUTTONS = [
     icon: 'pip',
     tag: 'media-pip-button',
   },
-  {
-    icon: 'fullscreen',
-    tag: 'media-fullscreen-button',
-  },
 ] as const;
 
 // `trigger` / `commandfor` pair elements by id, so ids must be unique per player.
 const uid = useId();
 const ids = {
+  expand: `${uid}-expand`,
+  fullscreen: `${uid}-fullscreen`,
   loop: `${uid}-loop`,
   mute: `${uid}-mute`,
   play: `${uid}-play`,
@@ -635,7 +719,6 @@ const ids = {
 const player = useTemplateRef<VideoPlayerElement>('player');
 const container = useTemplateRef<HTMLElement>('container');
 const video_ele = useTemplateRef<HTMLVideoElement>('video_ele');
-const looping = useMediaLooping(video_ele);
 const {
   active: pip_active,
   available: pip_available,
@@ -644,9 +727,61 @@ const {
 
 const narrow = useSkinNarrow(container);
 
-const trailing_buttons = computed(() => (narrow.value ?
-  TRAILING_BUTTONS.filter((button) => button.tag !== 'media-pip-button') :
-  TRAILING_BUTTONS));
+// Filling the window goes through the app's expanded mode by default. The
+// Fullscreen API is strictly opt-in (the Settings menu's "Native fullscreen"),
+// and only where the browser has one: without the opt-in nothing below renders
+// a control, hotkey or gesture that could call `requestFullscreen`.
+const $store = useStore();
+const { preview_video_loop, preview_video_rate } = storeToRefs($store);
+const looping = useMediaLooping(video_ele, preview_video_loop);
+useMediaPlaybackRate(video_ele, preview_video_rate);
+const expand = useInjectedFakeFullscreen();
+const expanded = expand.active;
+const fullscreen_supported = document.fullscreenEnabled;
+// Which of the two the bar's one fullscreen slot (and `f`) drives. A player
+// that is still expanded keeps the Expand control whatever the setting says
+// (e.g. the gallery moved on to this video while an image was expanded), so
+// there is always a way back out.
+const native_fullscreen = computed<boolean>(() =>
+  fullscreen_supported && $store.real_fullscreen_enabled && !expanded.value);
+
+const trailing_buttons = computed(() =>
+  TRAILING_BUTTONS.filter((button) => button.tag !== 'media-pip-button' || !narrow.value));
+
+const hotkeys = computed(() => (native_fullscreen.value ? [...VIDEO_HOTKEYS, FULLSCREEN_HOTKEY] : VIDEO_HOTKEYS));
+
+// `f` expands unless it is bound to real fullscreen above. Like the Video.js
+// hotkeys, it only applies while focus is inside the player.
+useEventListener(container, 'keydown', (event: KeyboardEvent) => {
+  if (native_fullscreen.value || event.key.toLowerCase() !== 'f') return;
+  if (event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented) return;
+  const target = event.target as HTMLElement | null;
+  if (target?.closest('input, textarea, select, [contenteditable]')) return;
+  event.preventDefault();
+  expand.toggle();
+});
+
+// Flipping the setting while the video already fills the window / screen
+// carries it over to the other kind, so the mode on screen always matches the
+// control in the bar. The menu item's click is the user activation the
+// Fullscreen API needs.
+async function onRealFullscreenChange(event: Event): Promise<void> {
+  const enabled = (event as CustomEvent<{ checked: boolean; }>).detail.checked;
+  const store = player.value?.store;
+  const fullscreen = store?.target ? selectFullscreen(store.state) : undefined;
+  const was_expanded = expanded.value;
+  const was_fullscreen = fullscreen?.isFullscreen ?? false;
+  $store.real_fullscreen_enabled = enabled;
+
+  if (enabled && was_expanded && fullscreen) {
+    expand.exit();
+    // Refused by the browser: the video is simply left unexpanded.
+    await fullscreen.requestFullscreen().catch(() => {});
+  } else if (!enabled && was_fullscreen && fullscreen) {
+    await fullscreen.exitFullscreen().catch(() => {});
+    if (!document.fullscreenElement) expand.enter();
+  }
+}
 
 function onLoopChange(event: Event): void {
   set(looping, (event as CustomEvent<{ checked: boolean; }>).detail.checked);
@@ -662,9 +797,9 @@ function onLoadedMetadata(event: Event): void {
   if (videoWidth && videoHeight) set(aspect_ratio, videoWidth / videoHeight);
 }
 
-// The video always opens muted, so it restores the saved volume but never
-// writes preferences back (matching media-chrome's `muted`-attribute rules).
-useMediaPreferences(player, { save: false });
+// Videos open muted (the `muted` attribute) until the user unmutes one; from
+// then on the saved state wins. Kept apart from the audio player's mute.
+useMediaPreferences(player, { muted_key: VIDEO_MUTED_KEY });
 useTouchTapToggle(player, container);
 </script>
 
@@ -691,7 +826,8 @@ useTouchTapToggle(player, container);
   /*
     Contain-fit: as wide as the space allows, or as wide as the full height at
     the video's ratio, whichever is smaller, with the height following from
-    the ratio. (In fullscreen the UA's `:fullscreen` rules take over.)
+    the ratio. (Expanded mode and real fullscreen fill the box instead; see
+    the expanded rules below and the UA's `:fullscreen` ones.)
   */
   .preview-video-skin {
     /* Square corners, as the pre-Video.js player had (Neutral rounds 12px). */
@@ -702,6 +838,39 @@ useTouchTapToggle(player, container);
 
     & > video {
       @apply size-full;
+    }
+
+    /*
+      Expanded mode mirrors what the skin does under `:fullscreen` (which the
+      app can't match, never being in real fullscreen): the skin fills the
+      whole window instead of hugging the video, so the controls span the
+      window's width and sit at its bottom edge, the video letterboxes inside
+      on black, the frame border goes, and the UI scales up on big windows
+      (the same steps as the skin's `:fullscreen` rules in `themes/theme.css`).
+    */
+    .preview-dialog--expanded & {
+      --media-object-fit: contain;
+
+      aspect-ratio: auto;
+      width: 100cqw;
+      height: 100cqh;
+      background-color: #000;
+
+      &::after {
+        @apply hidden;
+      }
+
+      @media (width >= 1280px) {
+        --media-scale: 1.25;
+      }
+
+      @media (width >= 1536px) {
+        --media-scale: 1.5;
+      }
+
+      @media (width >= 1920px) {
+        --media-scale: 1.75;
+      }
     }
 
     /* No gradient scrim behind the controls, ever (a design choice). */

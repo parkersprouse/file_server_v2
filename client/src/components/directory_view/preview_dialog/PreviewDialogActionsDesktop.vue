@@ -40,6 +40,22 @@
     </template>
 
     <template v-if='entry.preview_type && [PreviewType.IMAGE, PreviewType.VIDEO].includes(entry.preview_type)'>
+      <!-- Videos expand from the player's own control bar instead. -->
+      <PreviewDialogTooltip v-if='entry.preview_type === PreviewType.IMAGE'>
+        <Button
+          variant='ghost'
+          aria-label='Expand to fill the window'
+          class='ghost-ext h-auto!'
+          @click.prevent='() => expand.enter()'
+        >
+          <icon-maximize />
+        </Button>
+
+        <template #content>
+          Expand
+        </template>
+      </PreviewDialogTooltip>
+
       <PreviewDialogTooltip>
         <Button
           variant='ghost'
@@ -61,6 +77,23 @@
         class='h-auto! self-stretch!'
       />
     </template>
+
+    <!-- Every file type: besides gallery swipes this also gates swipe-down-to-close. -->
+    <PreviewDialogTooltip>
+      <Button
+        variant='ghost'
+        :aria-label='`${$store.preview_swipe_enabled ? "Disable" : "Enable"} swipe navigation`'
+        class='ghost-ext h-auto!'
+        @click.prevent='() => { $store.preview_swipe_enabled = !$store.preview_swipe_enabled; }'
+      >
+        <icon-ext-gallery-horizontal-filled v-if='$store.preview_swipe_enabled' />
+        <icon-gallery-horizontal v-else />
+      </Button>
+
+      <template #content>
+        {{ $store.preview_swipe_enabled ? 'Disable' : 'Enable' }} Swipe Navigation
+      </template>
+    </PreviewDialogTooltip>
 
     <PreviewDialogTooltip>
       <Button
@@ -123,6 +156,7 @@
 
 <script setup lang='ts'>
 import { useEventBus } from 'composables/event_bus.ts';
+import { useInjectedFakeFullscreen } from 'composables/fake_fullscreen.ts';
 import { usePreviewActions } from 'composables/preview_actions.ts';
 import { PreviewType } from 'enums/preview_type.ts';
 import { useStore } from 'stores/global.ts';
@@ -135,6 +169,7 @@ const { entry } = defineProps<{
 
 const $event_bus = useEventBus();
 const $store = useStore();
+const expand = useInjectedFakeFullscreen();
 
 const {
   clipboard_available,
